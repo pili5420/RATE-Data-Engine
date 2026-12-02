@@ -137,3 +137,25 @@ def synthetic_complete(slot: Slot, calendar: Calendar, *, synthetic: bool) -> di
         sections=specs,content={s.section_id:SectionContent('合成測試內容，不代表實際分析或交易。',True) for s in specs},previous_state_valid=True,decision_gate_pass=True,synthetic=True)
     result.update(report_type=TITLES[slot.cadence],report_contract='1.0.0',spec_version='11.0.0',formal_publication_authorized=False,section_registry_status='CANDIDATE_CONTRACT_GROUPING_NOT_GOLDEN_TEMPLATE',delivery_scope='OFFLINE_FIXTURE_ONLY')
     return result
+
+def independent_eod_handoff(slot, inputs, *, synthetic):
+    """Independent report-only output. Preserve all ten section groups; no
+    decision analysis, state update or delivery claim."""
+    if synthetic is not True or slot.cadence != '19:30':
+        raise ValueError('OFFLINE_1930_ONLY')
+    from src.report_first_independent_eod import project_report_observations
+    observations = project_report_observations(inputs, slot.day.isoformat())
+    sections = [{'id':s.section_id, 'title':s.title, 'status':'UNAVAILABLE',
+                 'content':'正式資料或決策前提未通過；不產生排名或交易決策。'}
+                for s in section_registry(slot.cadence)]
+    if observations:
+        sections[0].update(status='SYNTHETIC_OBSERVATION_ONLY',
+            content='獨立來源合成觀測；不代表完整市場覆蓋或正式行情。',
+            observations=observations)
+    return {'artifact':'RATE_REPORT_FIRST_INDEPENDENT_EOD_HANDOFF_V1',
+            'slot':slot.key, 'synthetic':True, 'report_status':'DEGRADED' if observations else 'DATA_UNAVAILABLE',
+            'report_contract':'1.0.0', 'section_completeness':{'expected':10,'rendered':len(sections),
+                'formal_available':0,'synthetic_observation_sections':int(bool(observations))},
+            'sections':sections, 'formal_publication_authorized':False,
+            'production_admission':'BLOCKED','state_write_authorized':False,
+            'production_credit':0,'cer081_credit':0,'report_delivery_time':None}

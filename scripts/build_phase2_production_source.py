@@ -69,3 +69,12 @@ def build_phase2_bundle(*, trading_date, cadence, output, evidence_output, state
             failure=evidence, evaluated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
     atomic_write_json(Path(evidence_output), evidence)
     return evidence
+
+def build_phase2_report_inputs(*, trading_date, cadence, evaluated_at, loaders, pins, synthetic):
+    """Separate candidate report entrypoint: never call full-market materialization,
+    predecessor resolution, ranking, bundle publication or state persistence."""
+    if cadence != "19:30":
+        raise ValueError("CANDIDATE_1930_ONLY")
+    from src.report_first_independent_eod import collect_independent_eod
+    return collect_independent_eod(trading_date=trading_date, evaluated_at=evaluated_at,
+        loaders=loaders, pins=pins, synthetic=synthetic)
