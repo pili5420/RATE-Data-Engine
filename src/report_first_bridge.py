@@ -53,11 +53,17 @@ def normalize_failure(slot: Slot, raw: Mapping, *, kind: str) -> dict:
         reason = code if isinstance(code,str) and code in REASON_CODES else 'OTHER_UNCLASSIFIED'
     else:
         reason = 'SOURCE_UNVERIFIED' if kind == 'source' else 'STATE_GATE_BLOCKED'
-    return {'kind':kind, 'artifact':art if art in allowed else None,
+    normalized = {'kind':kind, 'artifact':art if art in allowed else None,
             'slot_fields_match':bound, 'slot_binding':'FIELDS_MATCH_ONLY' if bound else 'UNBOUND',
             'validation_status':status if isinstance(status,str) and status in ('PASS','BLOCKED','FAIL_CLOSED','FAIL') else 'UNVERIFIED',
             'reason':reason, 'authority_verified':False,
             'observed_source_date':None, 'retrieved_at':None}
+    if bound and kind == 'source' and art == PHASE2 and slot.cadence == '19:30':
+        from src.report_first_phase2_diagnostics import report_gate_summary
+        summary = report_gate_summary(slot, raw)
+        if summary is not None:
+            normalized['phase2_gate_diagnostics'] = summary
+    return normalized
 
 def deadline_action(slot: Slot, calendar: Calendar, *, now, delivered: bool,
                     start: StartEvidence | None, cutoff_seconds=600) -> str:

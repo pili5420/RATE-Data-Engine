@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.cer074_acceptance import atomic_write_json
@@ -19,6 +20,7 @@ def build_phase2_bundle(*, trading_date, cadence, output, evidence_output, state
     evidence = {"artifact": "RATE_PHASE2_OFFICIAL_SOURCE_INGESTION_EVIDENCE", "validation_status": "FAIL_CLOSED",
         "trading_date": trading_date, "cadence": cadence, "fallback_used": False,
         "live_state_mutation": 0, "production_state_latest_mutation": 0, "ranking": None, "blocked_dependencies": []}
+    catalogue = raw = None
     try:
         authority = main_authority()
         feed = None
@@ -60,5 +62,10 @@ def build_phase2_bundle(*, trading_date, cadence, output, evidence_output, state
                 evidence[field] = observed
         if EXTERNAL_FEED in str(exc):
             evidence["blocked_dependencies"] = [EXTERNAL_FEED]
+    if cadence == "19:30":
+        from src.report_first_phase2_diagnostics import assess_phase2_diagnostics
+        evidence["phase2_gate_diagnostics"] = assess_phase2_diagnostics(
+            trading_date=trading_date, cadence=cadence, catalogue=catalogue, raw=raw,
+            failure=evidence, evaluated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
     atomic_write_json(Path(evidence_output), evidence)
     return evidence
