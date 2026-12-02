@@ -53,6 +53,11 @@ def build_phase2_bundle(*, trading_date, cadence, output, evidence_output, state
             proposed_state_id=state["current_state_id"])
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
         evidence["blocking_reason"] = str(exc)
+        # Preserve observed catalogue diagnostics; never infer missing values or a PASS.
+        for field in ("catalogue_transport_evidence", "catalogue_date_observations"):
+            observed = getattr(exc, field, None)
+            if isinstance(observed, list):
+                evidence[field] = observed
         if EXTERNAL_FEED in str(exc):
             evidence["blocked_dependencies"] = [EXTERNAL_FEED]
     atomic_write_json(Path(evidence_output), evidence)

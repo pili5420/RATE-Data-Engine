@@ -9,6 +9,9 @@ on:
       - 'scripts/run_report_first_replay.py'
       - 'tests/test_report_first_candidate.py'
       - 'tests/test_report_first_bridge.py'
+      - 'tests/test_report_first_catalogue_failure_evidence.py'
+      - 'src/full_market_catalogue.py'
+      - 'scripts/build_phase2_production_source.py'
       - '.github/workflows/rate_p0_report_first_candidate_ci.yml'
 permissions:
   contents: read
@@ -36,7 +39,7 @@ jobs:
           git checkout-index --all --force
           git diff --exit-code
           git merge-base --is-ancestor 0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7 HEAD
-          python -c "import subprocess; expected={'src/report_first_candidate.py','src/report_first_bridge.py','scripts/run_report_first_replay.py','tests/test_report_first_candidate.py','tests/test_report_first_bridge.py','.github/workflows/rate_p0_report_first_candidate_ci.yml'}; rows=subprocess.check_output(['git','diff','--name-status','0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7','HEAD'],text=True).splitlines(); assert len(rows)==len(expected) and all(r.startswith('A\\t') for r in rows) and {r.split('\\t',1)[1] for r in rows}==expected, rows"
+          python -c "import subprocess; expected={'A\\t'+p for p in ['src/report_first_candidate.py','src/report_first_bridge.py','scripts/run_report_first_replay.py','tests/test_report_first_candidate.py','tests/test_report_first_bridge.py','tests/test_report_first_catalogue_failure_evidence.py','.github/workflows/rate_p0_report_first_candidate_ci.yml']}|{'M\\t'+p for p in ['src/full_market_catalogue.py','scripts/build_phase2_production_source.py']}; rows=subprocess.check_output(['git','diff','--name-status','0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7','HEAD'],text=True).splitlines(); assert len(rows)==len(expected) and set(rows)==expected, rows"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -46,6 +49,8 @@ jobs:
         run: python -B -m unittest tests.test_cer081_scheduler_actual_timing tests.test_route_b_timing_provenance tests.test_route_b_phase2_scheduler_wiring -v
       - name: Existing synthetic scheduler and report regressions (pinned CI dependencies)
         run: python -m pip install lxml==6.1.1 tzdata==2025.2 PyYAML==6.0.3
+      - name: Catalogue failure evidence and transport gate regressions
+        run: python -B -m unittest tests.test_report_first_catalogue_failure_evidence tests.test_full_market_history_catalogue_transport -v
       - name: Existing scheduler regressions
         run: python -B -m unittest tests.test_production_scheduler_change_control tests.test_rate_soak_005 -v
       - name: Existing report soak regression in exact Git archive
@@ -56,6 +61,7 @@ jobs:
           import sys
           import tempfile
           from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
           from scripts.verify_public_official_partial_valid import extract
           from scripts.run_cer072_acceptance import _verify_model_freeze
           checkout = _verify_model_freeze()

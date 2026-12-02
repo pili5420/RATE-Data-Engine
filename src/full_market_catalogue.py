@@ -189,8 +189,40 @@ def fetch_receipt(endpoint, *, html=False):
                       "retrieved_at": now, "fallback_used": False, "attempt_count": attempt, "transport_attempts": attempts}
 
 
+def _observe_classification_date(body, receipt, endpoint, market, trading_date):
+    """Diagnostic only: distinguish source-field observation from trading-date authority."""
+    observed_hash = hashlib.sha256(body).hexdigest()
+    raw_date = None
+    parsed_date = None
+    try:
+        parser = SecurityTable()
+        parser.feed(body.decode("big5"))
+        match = re.search(r"Date Stock Updated:\s*(\d{4}/\d{2}/\d{2})", "".join(parser.text))
+        if match is not None:
+            raw_date = match[1]
+            parsed_date = date.fromisoformat(raw_date.replace("/", "-")).isoformat()
+    except (UnicodeError, ValueError):
+        pass
+    relation = ("UNAVAILABLE" if parsed_date is None else
+                "MATCH" if parsed_date == trading_date else
+                "EARLIER" if parsed_date < trading_date else "LATER")
+    return {"market": market, "endpoint": endpoint,
+            "expected_trading_date": trading_date,
+            "source_update_date_raw": raw_date, "observed_source_date": parsed_date,
+            "date_relation": relation, "retrieved_at": receipt.get("retrieved_at"),
+            "http_status": receipt.get("http_status"), "response_bytes": len(body),
+            "observed_body_sha256": observed_hash,
+            "receipt_body_sha256": receipt.get("body_sha256"),
+            "receipt_bytes_match": receipt.get("response_bytes") == len(body),
+            "receipt_hash_match": receipt.get("body_sha256") == observed_hash,
+            "receipt_endpoint_match": receipt.get("endpoint") == endpoint,
+            "source_date_authority_verified": False,
+            "diagnostic_only": True}
+
+
 def build_catalogue(trading_date, *, fetcher=fetch_receipt):
     evidence = []
+    date_observations = []
     def capture_receipt(endpoint, *, html=False):
         try:
             body, receipt = fetcher(endpoint, html=html)
@@ -198,12 +230,17 @@ def build_catalogue(trading_date, *, fetcher=fetch_receipt):
             evidence.extend(exc.catalogue_transport_evidence)
             raise
         evidence.extend(receipt.get("transport_attempts", []))
+        for market, classification_endpoint in CLASSIFICATION_ENDPOINTS.items():
+            if endpoint == classification_endpoint:
+                date_observations.append(_observe_classification_date(body, receipt, endpoint, market, trading_date))
+                break
         return body, receipt
     try:
         return _build_catalogue(trading_date, fetcher=capture_receipt)
     except Exception as exc:
         # Preserve earlier retries even if a later endpoint or semantic gate fails.
         exc.catalogue_transport_evidence = evidence
+        exc.catalogue_date_observations = date_observations
         raise
 
 
