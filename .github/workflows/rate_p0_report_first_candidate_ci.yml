@@ -46,7 +46,33 @@ jobs:
         run: python -B -m unittest tests.test_cer081_scheduler_actual_timing tests.test_route_b_timing_provenance tests.test_route_b_phase2_scheduler_wiring -v
       - name: Existing synthetic scheduler and report regressions (pinned CI dependencies)
         run: python -m pip install lxml==6.1.1 tzdata==2025.2 PyYAML==6.0.3
-      - name: Existing scheduler and report soak regression
-        run: python -B -m unittest tests.test_production_scheduler_change_control tests.test_rate_soak_005 tests.test_report_production_soak -v
+      - name: Existing scheduler regressions
+        run: python -B -m unittest tests.test_production_scheduler_change_control tests.test_rate_soak_005 -v
+      - name: Existing report soak regression in exact Git archive
+        shell: python
+        run: |
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from scripts.verify_public_official_partial_valid import extract
+          from scripts.run_cer072_acceptance import _verify_model_freeze
+          checkout = _verify_model_freeze()
+          print("CHECKOUT_MODEL_FREEZE_DIAGNOSTIC=" + json.dumps(checkout), flush=True)
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          with tempfile.TemporaryDirectory(prefix="rate-report-soak-") as temporary:
+              mirror = Path(temporary) / "head"
+              mirror.mkdir()
+              extract(head, mirror)
+              code = (
+                  "import json; from scripts.run_cer072_acceptance import _verify_model_freeze; "
+                  "result = _verify_model_freeze(); "
+                  "print('ARCHIVE_MODEL_FREEZE=' + json.dumps(result), flush=True); "
+                  "raise SystemExit(0 if result['status'] == 'PASS' else 1)"
+              )
+              subprocess.run([sys.executable, "-B", "-c", code], cwd=mirror, check=True)
+              subprocess.run([sys.executable, "-B", "-m", "unittest",
+                              "tests.test_report_production_soak", "-v"], cwd=mirror, check=True)
       - name: No tracked mutation
         run: git diff --exit-code
