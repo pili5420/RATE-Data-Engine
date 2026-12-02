@@ -1,0 +1,52 @@
+name: RATE P0 Report First Candidate CI (synthetic only)
+on:
+  push:
+    branches:
+      - 'codex/rate-v11-p0-report-first-integration-20261202'
+    paths:
+      - 'src/report_first_candidate.py'
+      - 'src/report_first_bridge.py'
+      - 'scripts/run_report_first_replay.py'
+      - 'tests/test_report_first_candidate.py'
+      - 'tests/test_report_first_bridge.py'
+      - '.github/workflows/rate_p0_report_first_candidate_ci.yml'
+permissions:
+  contents: read
+jobs:
+  offline-regressions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore exact Git bytes and verify candidate scope
+        shell: bash
+        run: |
+          git config core.autocrlf false
+          git checkout-index --all --force
+          git diff --exit-code
+          git merge-base --is-ancestor 0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7 HEAD
+          python -c "import subprocess; expected={'src/report_first_candidate.py','src/report_first_bridge.py','scripts/run_report_first_replay.py','tests/test_report_first_candidate.py','tests/test_report_first_bridge.py','.github/workflows/rate_p0_report_first_candidate_ci.yml'}; rows=subprocess.check_output(['git','diff','--name-status','0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7','HEAD'],text=True).splitlines(); assert len(rows)==len(expected) and all(r.startswith('A\\t') for r in rows) and {r.split('\\t',1)[1] for r in rows}==expected, rows"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Candidate 48 tests
+        run: python -B -m unittest tests.test_report_first_candidate tests.test_report_first_bridge -v
+      - name: Existing synthetic timing and scheduler wiring regressions
+        run: python -B -m unittest tests.test_cer081_scheduler_actual_timing tests.test_route_b_timing_provenance tests.test_route_b_phase2_scheduler_wiring -v
+      - name: Existing synthetic scheduler and report regressions (pinned CI dependencies)
+        run: python -m pip install lxml==6.1.1 tzdata==2025.2 PyYAML==6.0.3
+      - name: Existing scheduler and report soak regression
+        run: python -B -m unittest tests.test_production_scheduler_change_control tests.test_rate_soak_005 tests.test_report_production_soak -v
+      - name: No tracked mutation
+        run: git diff --exit-code
