@@ -89,3 +89,13 @@ def build_phase2_adapter_report_inputs(*, trading_date, cadence, evaluated_at, c
     return replay_adapter_inputs(trading_date=trading_date, evaluated_at=evaluated_at,
         calendar_raw=calendar_raw, calendar_pin=calendar_pin, universe_raw=universe_raw,
         universe_pin=universe_pin, captures=captures, synthetic=synthetic)
+
+def build_phase2_all_source_report_inputs(*, trading_date, cadence, evaluated_at, calendar_raw,
+                                          calendar_pin, universe_raw, universe_pin, captures, synthetic):
+    """All ten report-domain pairs; offline original response replay only."""
+    if cadence != "19:30":
+        raise ValueError("CANDIDATE_1930_ONLY")
+    from src.report_first_remaining_sources import replay_all_sources
+    return replay_all_sources(trading_date=trading_date, evaluated_at=evaluated_at,
+        calendar_raw=calendar_raw, calendar_pin=calendar_pin, universe_raw=universe_raw,
+        universe_pin=universe_pin, captures=captures, synthetic=synthetic)

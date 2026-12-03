@@ -145,6 +145,9 @@ def independent_eod_handoff(slot, inputs, *, synthetic):
         raise ValueError('OFFLINE_1930_ONLY')
     from src.report_first_independent_eod import project_report_observations
     observations = project_report_observations(inputs, slot.day.isoformat())
+    if inputs.get('source_scope') == 'TEN_PAIR_OFFLINE_REPLAY':
+        from src.report_first_remaining_sources import project_remaining
+        observations.extend(project_remaining(inputs, slot.day.isoformat()))
     sections = [{'id':s.section_id, 'title':s.title, 'status':'UNAVAILABLE',
                  'content':'正式資料或決策前提未通過；不產生排名或交易決策。'}
                 for s in section_registry(slot.cadence)]
