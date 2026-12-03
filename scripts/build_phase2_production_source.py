@@ -78,3 +78,14 @@ def build_phase2_report_inputs(*, trading_date, cadence, evaluated_at, loaders, 
     from src.report_first_independent_eod import collect_independent_eod
     return collect_independent_eod(trading_date=trading_date, evaluated_at=evaluated_at,
         loaders=loaders, pins=pins, synthetic=synthetic)
+
+def build_phase2_adapter_report_inputs(*, trading_date, cadence, evaluated_at, calendar_raw,
+                                       calendar_pin, universe_raw, universe_pin, captures, synthetic):
+    """Replay existing adapter responses through the independent report path.
+    No live adapter calls or Production writes."""
+    if cadence != "19:30":
+        raise ValueError("CANDIDATE_1930_ONLY")
+    from src.report_first_source_adapter import replay_adapter_inputs
+    return replay_adapter_inputs(trading_date=trading_date, evaluated_at=evaluated_at,
+        calendar_raw=calendar_raw, calendar_pin=calendar_pin, universe_raw=universe_raw,
+        universe_pin=universe_pin, captures=captures, synthetic=synthetic)

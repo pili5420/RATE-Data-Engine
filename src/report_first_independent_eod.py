@@ -78,6 +78,9 @@ def validate_observation(key, raw, pin, target, now):
         close = number(obj.get("close"))
         need(close > 0, "BENCHMARK_CLOSE_INVALID")
         details = {"index_id": INDEX[market], "close": close, "coverage": "SINGLE_INDEX_OBSERVATION"}
+    for field in ("adapter_endpoint", "raw_body_sha256", "raw_response_bytes", "observation_role"):
+        if field in obj:
+            details[field] = obj[field]
     return {"dataset_source": key, "status": "PASS_OFFLINE_FIXTURE",
             "effective_date": target, "observed_at": obj["observed_at"],
             "retrieved_at": obj["retrieved_at"], "fixture_sha256": pin,
@@ -169,5 +172,10 @@ def project_report_observations(result, trading_date):
             count = row.get("observed_row_count")
             need(type(count) is int and count > 0, "SOURCE_ROWS_MISSING")
             item.update(observed_row_count=count, coverage="OBSERVED_ROWS_ONLY")
+        if row.get("observation_role") == "RETRIEVAL_OBSERVATION_ONLY":
+            item.update(observation_role=row["observation_role"],
+                        raw_body_sha256=row["raw_body_sha256"],
+                        raw_response_bytes=row["raw_response_bytes"],
+                        adapter_endpoint=row["adapter_endpoint"])
         rows.append(item)
     return rows
