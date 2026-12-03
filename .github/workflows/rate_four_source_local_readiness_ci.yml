@@ -1,0 +1,90 @@
+name: RATE Four Source Local Readiness CI
+on:
+  push:
+    branches:
+      - 'codex/four-source-local-readiness'
+permissions:
+  contents: read
+jobs:
+  offline-regressions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore exact Git bytes and verify candidate scope
+        shell: bash
+        run: |
+          git config core.autocrlf false
+          git checkout-index --all --force
+          git diff --exit-code
+          git merge-base --is-ancestor 0334d18bde3bbc8ba0176ab2a51a5d07881e2bd7 HEAD
+          python -c "import subprocess; expected={'A\t.github/workflows/rate_four_source_local_readiness_ci.yml', 'A\tdocs/four_source_local_readiness.md', 'A\tsrc/four_source_sqlite.py', 'A\tsrc/four_source_first_live.py', 'A\ttests/test_four_source_local_readiness.py'}; rows=subprocess.check_output(['git','diff','--name-status','dce1348ee418f7c04d43c9299eb1c43fee631788','HEAD'],text=True).splitlines(); assert set(rows)==expected, rows"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Local SQLite and single-shot readiness tests
+        run: python -B -m unittest tests.test_four_source_local_readiness -v
+      - name: Runtime transport and Architecture D offline integration tests
+        run: python -B -m unittest tests.test_four_source_runtime -v
+      - name: Four-source CSV and mock transport negative tests
+        run: python -B -m unittest tests.test_four_source_csv -v
+      - name: Candidate 48 tests
+        run: python -B -m unittest tests.test_report_first_candidate tests.test_report_first_bridge -v
+      - name: Existing synthetic timing and scheduler wiring regressions
+        run: python -B -m unittest tests.test_cer081_scheduler_actual_timing tests.test_route_b_timing_provenance tests.test_route_b_phase2_scheduler_wiring -v
+      - name: Existing synthetic scheduler and report regressions (pinned CI dependencies)
+        run: python -m pip install lxml==6.1.1 tzdata==2025.2 PyYAML==6.0.3
+      - name: Catalogue failure evidence and transport gate regressions
+        run: python -B -m unittest tests.test_report_first_catalogue_failure_evidence tests.test_full_market_history_catalogue_transport -v
+      - name: Independent 19:30 three-gate synthetic tests
+        run: python -B -m unittest tests.test_report_first_three_gates -v
+      - name: Phase2 actual call-site and report diagnostic regressions (synthetic)
+        run: python -B -m unittest tests.test_report_first_phase2_diagnostics -v
+      - name: Independent EOD acquisition and report handoff tests (synthetic)
+        run: python -B -m unittest tests.test_report_first_independent_eod -v
+      - name: Existing source adapter transport-mocked replay tests
+        run: python -B -m unittest tests.test_report_first_source_adapter -v
+      - name: Remaining six source capture and ten-pair report replay tests
+        run: python -B -m unittest tests.test_report_first_remaining_sources -v
+      - name: Existing scheduler regressions
+        run: python -B -m unittest tests.test_production_scheduler_change_control tests.test_rate_soak_005 -v
+      - name: Existing report soak regression in exact Git archive
+        shell: python
+        run: |
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from scripts.verify_public_official_partial_valid import extract
+          from scripts.run_cer072_acceptance import _verify_model_freeze
+          checkout = _verify_model_freeze()
+          print("CHECKOUT_MODEL_FREEZE_DIAGNOSTIC=" + json.dumps(checkout), flush=True)
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          with tempfile.TemporaryDirectory(prefix="rate-report-soak-") as temporary:
+              mirror = Path(temporary) / "head"
+              mirror.mkdir()
+              extract(head, mirror)
+              code = (
+                  "import json; from scripts.run_cer072_acceptance import _verify_model_freeze; "
+                  "result = _verify_model_freeze(); "
+                  "print('ARCHIVE_MODEL_FREEZE=' + json.dumps(result), flush=True); "
+                  "raise SystemExit(0 if result['status'] == 'PASS' else 1)"
+              )
+              subprocess.run([sys.executable, "-B", "-c", code], cwd=mirror, check=True)
+              subprocess.run([sys.executable, "-B", "-m", "unittest",
+                              "tests.test_report_production_soak", "-v"], cwd=mirror, check=True)
+      - name: No tracked mutation
+        run: git diff --exit-code
