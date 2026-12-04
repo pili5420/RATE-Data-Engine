@@ -154,3 +154,75 @@ def assess_forward_snapshot(*, snapshot_date: str, observed_at_utc: str,
             "pit_coverage_status": "BLOCKED_PIT_HISTORY_GAP",
             "production_permit": "NOT_ISSUED",
             "production_credit": 0, "cer081_credit": 0}
+
+
+def validate_lifecycle_events_fixture(*, trading_date: str,
+                                      events: Sequence[Mapping[str, Any]],
+                                      as_of_utc: str) -> dict[str, Any]:
+    """Check complete, ordered fixture event chains without granting PIT authority."""
+    day = parse_date(trading_date); cutoff = parse_utc(as_of_utc)
+    require(isinstance(events, (list, tuple)) and bool(events),
+            "BLOCKED_PIT_HISTORY_GAP")
+    by_isin = {}; ids = set(); symbols = {}
+    for event in events:
+        require(isinstance(event, Mapping) and set(event) == {
+            "event_id", "isin", "symbol", "market", "event_type", "effective_date",
+            "published_at_utc", "supersedes", "receipt_sha256", "history_complete"},
+            "PIT_EVENT_SCHEMA")
+        eid, isin = event["event_id"], event["isin"]
+        require(isinstance(eid, str) and eid and eid not in ids and
+                isinstance(isin, str) and isin and event["market"] in MARKETS and
+                isinstance(event["symbol"], str) and event["symbol"],
+                "PIT_EVENT_CONFLICT")
+        ids.add(eid)
+        require(event["history_complete"] is True and
+                bool(DIGEST.fullmatch(str(event["receipt_sha256"]))),
+                "BLOCKED_PIT_HISTORY_GAP")
+        require(event["event_type"] in ("LISTED", "SUSPENDED", "RESUMED", "TRANSFERRED", "TERMINATED"),
+                "PIT_LIFECYCLE_UNKNOWN")
+        effective = parse_date(event["effective_date"])
+        require(effective <= day and parse_utc(event["published_at_utc"]) <= cutoff,
+                "PIT_LATE_OR_FUTURE_EVENT")
+        by_isin.setdefault(isin, []).append(event)
+    for isin, chain in by_isin.items():
+        chain.sort(key=lambda e: (e["effective_date"], e["published_at_utc"]))
+        require(chain[0]["event_type"] == "LISTED" and chain[0]["supersedes"] is None,
+                "BLOCKED_PIT_HISTORY_GAP")
+        for previous, current in zip(chain, chain[1:]):
+            require(current["supersedes"] == previous["event_id"] and
+                    current["effective_date"] >= previous["effective_date"],
+                    "PIT_EVENT_CHAIN_CONFLICT")
+            allowed = {"LISTED": ("SUSPENDED", "TRANSFERRED", "TERMINATED"),
+                       "SUSPENDED": ("RESUMED", "TRANSFERRED", "TERMINATED"),
+                       "RESUMED": ("SUSPENDED", "TRANSFERRED", "TERMINATED"),
+                       "TRANSFERRED": (), "TERMINATED": ()}
+            require(current["event_type"] in allowed[previous["event_type"]],
+                    "PIT_EVENT_TRANSITION_CONFLICT")
+            if current["event_type"] != "TRANSFERRED":
+                require(current["market"] == previous["market"],
+                        "PIT_MARKET_CHANGE_WITHOUT_TRANSFER")
+            else:
+                require(current["market"] != previous["market"],
+                        "PIT_TRANSFER_MARKET_UNCHANGED")
+        latest = chain[-1]
+        if latest["event_type"] not in ("TRANSFERRED", "TERMINATED"):
+            key = latest["symbol"]
+            require(key not in symbols, "PIT_CROSS_MARKET_DUPLICATE")
+            symbols[key] = isin
+    return {"event_structure": "PASS_OFFLINE_FIXTURE",
+            "historical_source_authority": "UNVERIFIED",
+            "pit_coverage_status": "BLOCKED_PIT_HISTORY_GAP",
+            "production_permit": "NOT_ISSUED", "production_credit": 0}
+
+
+def assess_d0_initialization_fixture(*, d0_date: str, observed_at_utc: str,
+                                     sha256: str, history_complete: bool,
+                                     prior_state_id: str | None) -> dict[str, Any]:
+    """Prospective D0 is never a retrospective or Production bootstrap."""
+    snapshot = assess_forward_snapshot(snapshot_date=d0_date, observed_at_utc=observed_at_utc,
+                                       claimed_trading_date=d0_date, sha256=sha256)
+    require(history_complete is False and prior_state_id is None,
+            "PIT_D0_RETROSPECTIVE_AUTHORITY_FORBIDDEN")
+    return {**snapshot, "d0_status": "OBSERVED_ONLY_OFFLINE",
+            "retrospective_eligibility": "BLOCKED_PIT_HISTORY_GAP",
+            "state_initialization": "NOT_AUTHORIZED"}

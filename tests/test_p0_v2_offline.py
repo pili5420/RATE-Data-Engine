@@ -3,6 +3,9 @@ import unittest
 
 from src.p0_v2_date_semantics import V2Blocked, build_source_receipt, assess_calendar_fixture
 from src.p0_v2_pit_universe import assess_pit_model, assess_forward_snapshot
+from src.p0_v2_date_semantics import (separate_time_roles, validate_freshness_receipt_fixture,
+    assess_calendar_versions_fixture)
+from src.p0_v2_pit_universe import validate_lifecycle_events_fixture, assess_d0_initialization_fixture
 
 H = "a" * 64
 T = "2026-11-23"
@@ -51,6 +54,90 @@ def assess(rs=None, cs=None, cal=None):
     return assess_pit_model(trading_date=T, rows=rows() if rs is None else rs,
                             coverage=coverage() if cs is None else cs,
                             calendars=calendar() if cal is None else cal)
+
+
+class Batch1ABoundaryTests(unittest.TestCase):
+    def blocked(self, reason, function, *args, **kwargs):
+        with self.assertRaises(V2Blocked) as error:function(*args, **kwargs)
+        self.assertEqual(str(error.exception),reason)
+
+    def roles(self):
+        return dict(trading_date=T,source_update_date="2026-11-20",
+            publication_at_utc="2026-11-23T00:10:00Z",retrieved_at_utc="2026-11-23T01:00:00Z",
+            effective_from="2026-11-23",effective_to_exclusive="2026-11-24",
+            observed_at_utc="2026-11-23T01:20:00Z")
+
+    def test_seven_roles_remain_distinct(self):
+        result=separate_time_roles(self.roles())
+        self.assertEqual(result["source_update_date"],"2026-11-20")
+        self.assertEqual(result["publication_at_utc"],"2026-11-23T00:10:00Z")
+        self.assertEqual(result["production_permit"],"NOT_ISSUED")
+    def test_missing_role_rejected(self):
+        r=self.roles();del r["publication_at_utc"]
+        self.blocked("V2_TIME_ROLES_INCOMPLETE",separate_time_roles,r)
+    def test_late_publication_rejected(self):
+        r=self.roles();r["publication_at_utc"]="2026-11-23T01:10:00Z"
+        self.blocked("V2_LATE_PUBLICATION_OR_CORRECTION",separate_time_roles,r)
+    def test_bad_effective_interval_rejected(self):
+        r=self.roles();r["effective_to_exclusive"]="2026-11-23"
+        self.blocked("V2_EFFECTIVE_INTERVAL_INVALID",separate_time_roles,r)
+    def source_receipt(self):
+        return dict(endpoint="https://isin.twse.com.tw/isin/e_C_public.jsp?strMode=2",
+            final_url="https://isin.twse.com.tw/isin/e_C_public.jsp?strMode=2",status=200,
+            content_length=4,response_bytes=4,raw_body_sha256=H,correction_id=None,**self.roles())
+    def test_freshness_structure_no_authority(self):
+        v=validate_freshness_receipt_fixture(self.source_receipt(),as_of_utc="2026-11-23T01:20:00Z")
+        self.assertEqual(v["freshness_authority"],"UNVERIFIED")
+        self.assertEqual(v["production_credit"],0)
+    def test_late_receipt_rejected(self):
+        self.blocked("V2_LATE_RECEIPT_AFTER_AS_OF",validate_freshness_receipt_fixture,
+            self.source_receipt(),as_of_utc="2026-11-23T00:30:00Z")
+    def test_correction_without_authority_rejected(self):
+        r=self.source_receipt();r["correction_id"]="revision-1"
+        self.blocked("V2_CORRECTION_AUTHORITY_UNVERIFIED",validate_freshness_receipt_fixture,
+            r,as_of_utc="2026-11-23T01:20:00Z")
+    def calendar_events(self,day="2027-01-01"):
+        return {m:[dict(event_id=m+"-1",version=1,trading_date=day,status="CLOSED",
+            published_at_utc="2026-12-30T00:00:00Z",receipt_sha256=H,supersedes=None),
+            dict(event_id=m+"-2",version=2,trading_date=day,status="OPEN",
+            published_at_utc="2026-12-31T00:00:00Z",receipt_sha256=H,supersedes=m+"-1")]
+            for m in ("TWSE","TPEX")}
+    def test_cross_year_calendar_revision(self):
+        v=assess_calendar_versions_fixture("2027-01-01",self.calendar_events(),as_of_utc="2026-12-31T10:00:00Z")
+        self.assertEqual(v["official_calendar_authority"],"UNVERIFIED")
+    def test_calendar_late_revision_rejected(self):
+        self.blocked("V2_LATE_CALENDAR_REVISION",assess_calendar_versions_fixture,
+            "2027-01-01",self.calendar_events(),as_of_utc="2026-12-30T10:00:00Z")
+    def test_calendar_conflict_rejected(self):
+        e=self.calendar_events();e["TWSE"][1]["supersedes"]="wrong"
+        self.blocked("V2_CALENDAR_VERSION_CONFLICT",assess_calendar_versions_fixture,
+            "2027-01-01",e,as_of_utc="2026-12-31T10:00:00Z")
+    def events(self):
+        return [dict(event_id="one",isin="TW0002330008",symbol="2330",market="TWSE",
+            event_type="LISTED",effective_date="2020-01-01",published_at_utc="2020-01-01T00:00:00Z",
+            supersedes=None,receipt_sha256=H,history_complete=True),
+            dict(event_id="two",isin="TW0002330008",symbol="2330",market="TWSE",
+            event_type="SUSPENDED",effective_date="2026-11-20",published_at_utc="2026-11-20T00:00:00Z",
+            supersedes="one",receipt_sha256=H,history_complete=True)]
+    def test_lifecycle_suspension_does_not_terminate(self):
+        v=validate_lifecycle_events_fixture(trading_date=T,events=self.events(),as_of_utc="2026-11-23T01:20:00Z")
+        self.assertEqual(v["pit_coverage_status"],"BLOCKED_PIT_HISTORY_GAP")
+    def test_lifecycle_missing_link_rejected(self):
+        e=self.events();e[1]["supersedes"]="missing"
+        self.blocked("PIT_EVENT_CHAIN_CONFLICT",validate_lifecycle_events_fixture,
+            trading_date=T,events=e,as_of_utc="2026-11-23T01:20:00Z")
+    def test_lifecycle_late_event_rejected(self):
+        e=self.events();e[1]["published_at_utc"]="2026-11-24T00:00:00Z"
+        self.blocked("PIT_LATE_OR_FUTURE_EVENT",validate_lifecycle_events_fixture,
+            trading_date=T,events=e,as_of_utc="2026-11-23T01:20:00Z")
+    def test_d0_observed_only(self):
+        v=assess_d0_initialization_fixture(d0_date=T,observed_at_utc="2026-11-23T01:20:00Z",
+            sha256=H,history_complete=False,prior_state_id=None)
+        self.assertEqual(v["state_initialization"],"NOT_AUTHORIZED")
+    def test_d0_cannot_retroactively_claim_history(self):
+        self.blocked("PIT_D0_RETROSPECTIVE_AUTHORITY_FORBIDDEN",assess_d0_initialization_fixture,
+            d0_date=T,observed_at_utc="2026-11-23T01:20:00Z",sha256=H,
+            history_complete=True,prior_state_id=None)
 
 
 class P0V2OfflineTests(unittest.TestCase):

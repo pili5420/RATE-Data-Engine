@@ -118,3 +118,104 @@ def assess_calendar_fixture(trading_date: str, calendars: Mapping[str, Mapping[s
     return {"calendar_model": "PASS_OFFLINE_FIXTURE",
             "official_calendar_authority": "UNVERIFIED",
             "production_permit": "NOT_ISSUED"}
+
+
+TIME_ROLES = ("trading_date", "source_update_date", "publication_at_utc",
+              "retrieved_at_utc", "effective_from", "effective_to_exclusive",
+              "observed_at_utc")
+
+
+def separate_time_roles(roles: Mapping[str, str | None]) -> dict[str, Any]:
+    """Keep seven fixture time roles distinct; no role supplies another's value."""
+    require(isinstance(roles, Mapping) and set(roles) == set(TIME_ROLES),
+            "V2_TIME_ROLES_INCOMPLETE")
+    result = dict(roles)
+    for name in ("trading_date", "source_update_date", "effective_from",
+                 "effective_to_exclusive"):
+        if result[name] is not None:
+            result[name] = parse_date(result[name], "V2_TIME_ROLE_DATE_INVALID").isoformat()
+    for name in ("publication_at_utc", "retrieved_at_utc", "observed_at_utc"):
+        if result[name] is not None:
+            result[name] = parse_utc(result[name]).isoformat().replace("+00:00", "Z")
+    require(result["trading_date"] is not None and result["retrieved_at_utc"] is not None
+            and result["observed_at_utc"] is not None, "V2_TIME_ROLES_INCOMPLETE")
+    require(parse_utc(result["retrieved_at_utc"]) <= parse_utc(result["observed_at_utc"]),
+            "V2_TIME_ORDER_INVALID")
+    if result["publication_at_utc"] is not None:
+        require(parse_utc(result["publication_at_utc"]) <= parse_utc(result["retrieved_at_utc"]),
+                "V2_LATE_PUBLICATION_OR_CORRECTION")
+    if result["effective_to_exclusive"] is not None:
+        require(result["effective_from"] is not None and
+                result["effective_from"] < result["effective_to_exclusive"],
+                "V2_EFFECTIVE_INTERVAL_INVALID")
+    return {**result, "time_role_authority": "UNVERIFIED_OFFLINE_FIXTURE",
+            "production_permit": "NOT_ISSUED"}
+
+
+def validate_freshness_receipt_fixture(receipt: Mapping[str, Any], *, as_of_utc: str) -> dict[str, Any]:
+    """Structural receipt check; freshness policy and official authority remain blocked."""
+    require(isinstance(receipt, Mapping) and set(receipt) == {
+        "endpoint", "final_url", "status", "content_length", "response_bytes",
+        "raw_body_sha256", "source_update_date", "publication_at_utc",
+        "retrieved_at_utc", "effective_from", "effective_to_exclusive",
+        "trading_date", "observed_at_utc", "correction_id"},
+        "V2_FRESHNESS_RECEIPT_SCHEMA")
+    require(receipt["endpoint"] in ALLOWED_ENDPOINTS.values() and
+            receipt["final_url"] == receipt["endpoint"] and receipt["status"] == 200,
+            "V2_SOURCE_TRANSPORT_UNQUALIFIED")
+    require(type(receipt["content_length"]) is int and
+            type(receipt["response_bytes"]) is int and
+            0 < receipt["response_bytes"] == receipt["content_length"] and
+            bool(re.fullmatch(r"[0-9a-f]{64}", str(receipt["raw_body_sha256"]))),
+            "V2_SOURCE_BYTES_INCOMPLETE")
+    roles = {name: receipt[name] for name in TIME_ROLES}
+    separate_time_roles(roles)
+    cutoff = parse_utc(as_of_utc)
+    require(parse_utc(receipt["retrieved_at_utc"]) <= cutoff,
+            "V2_LATE_RECEIPT_AFTER_AS_OF")
+    require(receipt["publication_at_utc"] is not None and
+            parse_utc(receipt["publication_at_utc"]) <= cutoff,
+            "V2_PUBLICATION_AUTHORITY_MISSING_OR_LATE")
+    require(receipt["correction_id"] is None, "V2_CORRECTION_AUTHORITY_UNVERIFIED")
+    return {"structure": "PASS_OFFLINE_FIXTURE", "freshness_authority": "UNVERIFIED",
+            "production_permit": "NOT_ISSUED", "production_credit": 0}
+
+
+def assess_calendar_versions_fixture(trading_date: str,
+                                     events: Mapping[str, list[Mapping[str, Any]]],
+                                     *, as_of_utc: str) -> dict[str, Any]:
+    """Require one current version per exchange, including year-boundary events."""
+    day = parse_date(trading_date); cutoff = parse_utc(as_of_utc)
+    require(isinstance(events, Mapping) and set(events) == set(MARKETS),
+            "V2_CALENDAR_COVERAGE_MISSING")
+    for market in MARKETS:
+        rows = events[market]
+        require(isinstance(rows, list) and bool(rows), "V2_CALENDAR_HISTORY_MISSING")
+        seen = set(); applicable = []
+        for row in rows:
+            require(isinstance(row, Mapping) and set(row) == {
+                "event_id", "version", "trading_date", "status", "published_at_utc",
+                "receipt_sha256", "supersedes"}, "V2_CALENDAR_EVENT_SCHEMA")
+            require(isinstance(row["event_id"], str) and row["event_id"] and
+                    row["event_id"] not in seen, "V2_CALENDAR_EVENT_CONFLICT")
+            seen.add(row["event_id"])
+            require(type(row["version"]) is int and row["version"] > 0 and
+                    bool(re.fullmatch(r"[0-9a-f]{64}", str(row["receipt_sha256"]))),
+                    "V2_CALENDAR_EVENT_SCHEMA")
+            require(row["status"] in ("OPEN", "CLOSED", "UNKNOWN"),
+                    "V2_CALENDAR_STATUS_INVALID")
+            parse_date(row["trading_date"])
+            published = parse_utc(row["published_at_utc"])
+            require(published <= cutoff, "V2_LATE_CALENDAR_REVISION")
+            if row["trading_date"] == day.isoformat(): applicable.append(row)
+        require(applicable, "V2_CALENDAR_DATE_MISMATCH")
+        applicable.sort(key=lambda x: x["version"])
+        require(applicable[0]["supersedes"] is None and
+                all(cur["version"] > prev["version"] and cur["supersedes"] == prev["event_id"]
+                    for prev, cur in zip(applicable, applicable[1:])),
+                "V2_CALENDAR_VERSION_CONFLICT")
+        final = applicable[-1]
+        require(final["status"] == "OPEN",
+                "V2_TRADING_DAY_CLOSED" if final["status"] == "CLOSED" else "V2_CALENDAR_UNKNOWN")
+    return {"calendar_model": "PASS_OFFLINE_VERSION_STRUCTURE",
+            "official_calendar_authority": "UNVERIFIED", "production_permit": "NOT_ISSUED"}

@@ -53,3 +53,33 @@ Targeted validation: python -m unittest tests.test_p0_v2_offline -v
 Track A completion is READY_FOR_INDEPENDENT_P0_V2_TRACK_A_ENGINEERING_REVIEW only after PR exact-head Linux/Windows CI success. The independent reviewer must check this candidate's fail-closed limits; no auto-merge or Production.
 
 NO_AUTO_NEXT=TRUE — stop at one bounded offline engineering batch.
+
+## Batch 1A isolated extension (local candidate)
+
+Authorization: AUTHORIZE_RATE_V11_PR226_BATCH1A_ISOLATED_OFFLINE_ENGINEERING_ONLY.
+Starting head: 51618f906e18364f581f693602f525719337e16f. This
+extension stays in the two candidate modules, the existing offline test file,
+and this document. It does not change the frozen main or PR #226 remotely.
+
+The additional calendar version model requires two market event chains and a
+separate as-of cutoff, including dates across a year boundary. It rejects
+missing revisions, unknown/closed status, late publications and conflicting
+supersession. The PIT event model requires a complete fixture chain from LISTED,
+valid transitions, distinct event IDs, source-shaped digests and no cross-market
+active duplicate. It cannot prove official event completeness. Prospective D0
+accepts only a caller-supplied fixture digest and refuses historical or state
+initialization authority.
+
+Seven time roles stay separate: trading date, source update date, publication
+time, retrieval time, effective-from, effective-to-exclusive and observation
+time. The freshness receipt checker validates structural fields, pinned URL,
+bytes/hash shape and as-of ordering; it rejects late receipts, unknown
+publication and corrections without independent authority. A structural PASS
+always retains UNVERIFIED authority, NOT_ISSUED Production permit and zero credit.
+
+Work A B1–B8 original documents were not present in the supplied context or
+located workspace. The eight user-specified Batch 1A engineering subjects are
+mapped provisionally in the external Owner report; this is not a claim of
+byte-exact B1–B8 source-text traceability. Python 3.12 local tests passed;
+Python 3.11 runtime was not installed locally, so execution compatibility on
+3.11 remains unverified pending a permitted offline interpreter environment.
