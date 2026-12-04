@@ -83,3 +83,42 @@ mapped provisionally in the external Owner report; this is not a claim of
 byte-exact B1–B8 source-text traceability. Python 3.12 local tests passed;
 Python 3.11 runtime was not installed locally, so execution compatibility on
 3.11 remains unverified pending a permitted offline interpreter environment.
+
+## Batch 1A R1 targeted B2/B3/B4 correction (local candidate only)
+
+Starting local commit: cb7c11d848785347408957f86b2e8cacdda6c542.
+The verified Work A B1–B8 package governs this correction. No source product
+was fetched; fixture URLs, digest shapes, asserted event completeness and
+custody references are synthetic claims and never authoritative receipts.
+
+`assess_market_calendar_evidence_fixture` requires distinct TWSE and TPEx stock
+system identity, year/version/URL and observed annual receipt for the target
+year. It accepts only exchange-host-shaped fixture URLs, requires explicit
+event-coverage assertion, orders amendments/emergency events by publication,
+observation and supersession, and rejects closed/unknown/settlement-only days.
+The exchange-specific emergency inventory is still externally unverified.
+
+`assess_security_baseline_and_events_fixture` requires a same-D0 security-level
+two-market ordinary-share/CFI baseline with receipt and custody reference. It
+checks duplicate identities, event IDs, effective and observed cutoffs,
+correction sequence/supersession, CFI changes and market-transfer direction.
+These structure checks do not establish full historical or prospective PIT
+coverage; outputs retain BLOCKED_PIT_HISTORY_GAP and zero credit.
+
+`assess_product_freshness_fixture` separately requires trading/source dates,
+publication/effective dates, request-start/body-completion/retrieval UTC,
+explicit as-of, correction sequence and predecessor reference. It rejects
+unknown publication, future source/effective dates, late observations and
+unlinked corrections. A caller-supplied predecessor ID is not verified State.
+No publication SLA, official product freshness or historical PASS is inferred.
+
+All three interfaces are offline fixture validators. They make no call into
+Frozen V1 or Production State/Ledger. Python 3.12 isolated test module contains
+the original 67 tests plus R1 boundary tests. Python 3.11 execution awaits an
+independently permitted CI run; workflow remains unchanged.
+
+Final local Python 3.12 module result: 90/90 (67 inherited, 23 R1). One
+intermediate negative-test run failed because the expected CFI reason code was
+the wrapper label instead of the existing attribute validator's code; its log
+is preserved and the test expectation was corrected. This did not change the
+underlying CFI rejection behavior.

@@ -6,6 +6,8 @@ from src.p0_v2_pit_universe import assess_pit_model, assess_forward_snapshot
 from src.p0_v2_date_semantics import (separate_time_roles, validate_freshness_receipt_fixture,
     assess_calendar_versions_fixture)
 from src.p0_v2_pit_universe import validate_lifecycle_events_fixture, assess_d0_initialization_fixture
+from src.p0_v2_date_semantics import assess_market_calendar_evidence_fixture, assess_product_freshness_fixture
+from src.p0_v2_pit_universe import assess_security_baseline_and_events_fixture
 
 H = "a" * 64
 T = "2026-11-23"
@@ -138,6 +140,116 @@ class Batch1ABoundaryTests(unittest.TestCase):
         self.blocked("PIT_D0_RETROSPECTIVE_AUTHORITY_FORBIDDEN",assess_d0_initialization_fixture,
             d0_date=T,observed_at_utc="2026-11-23T01:20:00Z",sha256=H,
             history_complete=True,prior_state_id=None)
+
+
+class Batch1AR1CorrectiveTests(unittest.TestCase):
+    def blocked(self, reason, fn, **kwargs):
+        with self.assertRaises(V2Blocked) as error:fn(**kwargs)
+        self.assertEqual(str(error.exception),reason)
+    def markets(self):
+        return {m:dict(issuer=m,market=m,system="STOCK_TRADING",year=2027,version="2027-v1",
+            version_url=("https://www.twse.com.tw/holidaySchedule/2027" if m=="TWSE"
+                         else "https://www.tpex.org.tw/holiday/2027"),receipt_sha256=H,
+            published_at_utc="2026-12-01T00:00:00Z",observed_at_utc="2026-12-01T00:01:00Z",
+            annual_status="CLOSED",event_coverage_complete=True,
+            events=[dict(event_id=m+"-resume",kind="EMERGENCY",status="OPEN",
+                effective_date="2027-01-04",published_at_utc="2027-01-03T00:00:00Z",
+                observed_at_utc="2027-01-03T00:01:00Z",supersedes=None,receipt_sha256=H)])
+            for m in ("TWSE","TPEX")}
+    def calendar(self, markets=None):
+        return assess_market_calendar_evidence_fixture(trading_date="2027-01-04",
+            as_of_utc="2027-01-03T01:00:00Z",markets=self.markets() if markets is None else markets)
+    def test_b2_cross_year_two_market_open_fixture_still_unverified(self):
+        self.assertEqual(self.calendar()["official_calendar_authority"],"UNVERIFIED")
+    def test_b2_wrong_stock_system(self):
+        m=self.markets();m["TPEX"]["system"]="SETTLEMENT"
+        self.blocked("V2_CALENDAR_IDENTITY_MISSING",self.calendar,markets=m)
+    def test_b2_wrong_year(self):
+        m=self.markets();m["TWSE"]["year"]=2026
+        self.blocked("V2_CALENDAR_IDENTITY_MISSING",self.calendar,markets=m)
+    def test_b2_non_exchange_url(self):
+        m=self.markets();m["TPEX"]["version_url"]="https://example.invalid/2027"
+        self.blocked("V2_CALENDAR_IDENTITY_MISSING",self.calendar,markets=m)
+    def test_b2_event_coverage_unknown(self):
+        m=self.markets();m["TPEX"]["event_coverage_complete"]=False
+        self.blocked("V2_CALENDAR_EVENT_COVERAGE_UNKNOWN",self.calendar,markets=m)
+    def test_b2_late_emergency(self):
+        m=self.markets();m["TWSE"]["events"][0]["observed_at_utc"]="2027-01-04T02:00:00Z"
+        self.blocked("V2_LATE_CALENDAR_REVISION",self.calendar,markets=m)
+    def test_b2_amendment_order_reversed(self):
+        m=self.markets();m["TWSE"]["events"][0]["published_at_utc"]="2026-11-30T00:00:00Z"
+        self.blocked("V2_CALENDAR_VERSION_CONFLICT",self.calendar,markets=m)
+    def test_b2_settlement_only_not_stock_open(self):
+        m=self.markets();m["TPEX"]["events"]=[];m["TPEX"]["annual_status"]="SETTLEMENT_ONLY"
+        self.blocked("V2_TRADING_DAY_CLOSED",self.calendar,markets=m)
+    def baseline(self):
+        return dict(d0_date="2026-11-23",security_level_complete=True,source_receipt_sha256=H,
+            custody_ref="synthetic-custody",observed_at_utc="2026-11-23T00:00:00Z",
+            markets={m:[dict(isin=i,symbol=s,cfi_code="ESVUFR",listing_effective_date="2020-01-01",
+                receipt_sha256=H)] for m,i,s in (("TWSE","TW0002330008","2330"),
+                                              ("TPEX","TW0006488000","6488"))})
+    def event(self):
+        return dict(event_id="synthetic-transfer",isin="TW0002330008",symbol="2330",
+            from_market="TWSE",to_market="TPEX",event_type="TRANSFERRED",
+            effective_date="2026-11-23",published_at_utc="2026-11-23T00:10:00Z",
+            observed_at_utc="2026-11-23T00:11:00Z",correction_sequence=0,
+            supersedes=None,receipt_sha256=H,custody_ref="synthetic-custody",new_cfi_code=None)
+    def pit(self,baseline=None,events=None):
+        return assess_security_baseline_and_events_fixture(d0_date="2026-11-23",
+            as_of_utc="2026-11-23T01:00:00Z",baseline=self.baseline() if baseline is None else baseline,
+            events=[self.event()] if events is None else events)
+    def test_b3_transfer_still_blocked_authority(self):
+        self.assertEqual(self.pit()["pit_coverage_status"],"BLOCKED_PIT_HISTORY_GAP")
+    def test_b3_missing_security_baseline(self):
+        b=self.baseline();b["security_level_complete"]=False
+        self.blocked("PIT_INITIAL_UNIVERSE_UNVERIFIED",self.pit,baseline=b)
+    def test_b3_stale_d0_observation(self):
+        b=self.baseline();b["observed_at_utc"]="2026-11-20T00:00:00Z"
+        self.blocked("PIT_INITIAL_UNIVERSE_UNVERIFIED",self.pit,baseline=b)
+    def test_b3_duplicate_cross_market_symbol(self):
+        b=self.baseline();b["markets"]["TPEX"][0]["symbol"]="2330"
+        self.blocked("PIT_CROSS_MARKET_DUPLICATE",self.pit,baseline=b)
+    def test_b3_transfer_same_market(self):
+        e=self.event();e["to_market"]="TWSE"
+        self.blocked("PIT_TRANSFER_RECONCILIATION_FAILED",self.pit,events=[e])
+    def test_b3_late_correction_event(self):
+        e=self.event();e["observed_at_utc"]="2026-11-24T00:00:00Z"
+        self.blocked("PIT_LATE_OR_FUTURE_EVENT",self.pit,events=[e])
+    def test_b3_unlinked_correction(self):
+        e=self.event();e["supersedes"]="unseen-event";e["correction_sequence"]=1
+        self.blocked("PIT_EVENT_CHAIN_CONFLICT",self.pit,events=[e])
+    def test_b3_invalid_cfi_change(self):
+        e=self.event();e.update(event_type="CFI_CHANGED",to_market=None,new_cfi_code="CEVUFR")
+        self.blocked("PIT_CFI_ATTRIBUTE_UNQUALIFIED",self.pit,events=[e])
+    def test_b3_valid_cfi_change_still_unverified(self):
+        e=self.event();e.update(event_type="CFI_CHANGED",to_market=None,new_cfi_code="ESVUFR")
+        self.assertEqual(self.pit(events=[e])["security_source_authority"],"UNVERIFIED")
+    def freshness(self):
+        return dict(trading_date="2026-11-23",source_date="2026-11-23",
+            publication_at_utc="2026-11-23T00:00:00Z",effective_date="2026-11-23",
+            request_started_at_utc="2026-11-23T00:10:00Z",
+            response_completed_at_utc="2026-11-23T00:11:00Z",
+            retrieved_at_utc="2026-11-23T00:11:00Z",as_of_utc="2026-11-23T01:00:00Z",
+            correction_sequence=0,correction_supersedes=None)
+    def fresh(self,roles=None,previous="synthetic-state"):
+        return assess_product_freshness_fixture(roles=self.freshness() if roles is None else roles,
+            as_of_utc="2026-11-23T01:00:00Z",previous_state_id=previous)
+    def test_b4_seven_roles_and_predecessor_still_unverified(self):
+        self.assertEqual(self.fresh()["source_freshness_authority"],"UNVERIFIED")
+    def test_b4_publication_unknown_not_retrieval(self):
+        r=self.freshness();r["publication_at_utc"]=None
+        self.blocked("V2_PUBLICATION_AUTHORITY_UNKNOWN",self.fresh,roles=r)
+    def test_b4_late_retrieval(self):
+        r=self.freshness();r["as_of_utc"]="2026-11-23T00:10:00Z"
+        self.blocked("V2_FRESHNESS_TIME_ORDER",self.fresh,roles=r)
+    def test_b4_missing_predecessor(self):
+        self.blocked("V2_PREVIOUS_STATE_UNVERIFIED",self.fresh,previous=None)
+    def test_b4_unlinked_correction(self):
+        r=self.freshness();r["correction_sequence"]=1
+        self.blocked("V2_CORRECTION_CHAIN_UNVERIFIED",self.fresh,roles=r)
+    def test_b4_future_source_date(self):
+        r=self.freshness();r["source_date"]="2026-11-24"
+        self.blocked("V2_SOURCE_DATE_FUTURE",self.fresh,roles=r)
 
 
 class P0V2OfflineTests(unittest.TestCase):

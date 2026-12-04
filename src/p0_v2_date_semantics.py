@@ -219,3 +219,91 @@ def assess_calendar_versions_fixture(trading_date: str,
                 "V2_TRADING_DAY_CLOSED" if final["status"] == "CLOSED" else "V2_CALENDAR_UNKNOWN")
     return {"calendar_model": "PASS_OFFLINE_VERSION_STRUCTURE",
             "official_calendar_authority": "UNVERIFIED", "production_permit": "NOT_ISSUED"}
+
+
+def assess_market_calendar_evidence_fixture(*, trading_date: str, as_of_utc: str,
+                                            markets: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """B2 strict annual/notice model; every asserted completeness is still a fixture."""
+    day = parse_date(trading_date); cutoff = parse_utc(as_of_utc)
+    require(isinstance(markets, Mapping) and set(markets) == set(MARKETS),
+            "V2_CALENDAR_COVERAGE_MISSING")
+    for market in MARKETS:
+        item = markets[market]
+        require(isinstance(item, Mapping) and set(item) == {
+            "issuer", "market", "system", "year", "version", "version_url",
+            "receipt_sha256", "published_at_utc", "observed_at_utc",
+            "annual_status", "event_coverage_complete", "events"},
+            "V2_CALENDAR_IDENTITY_MISSING")
+        require(item["issuer"] == market and item["market"] == market and
+                item["system"] == "STOCK_TRADING" and type(item["year"]) is int
+                and item["year"] == day.year and isinstance(item["version"], str)
+                and bool(item["version"]) and isinstance(item["version_url"], str)
+                and item["version_url"].startswith(
+                    "https://www.twse.com.tw/" if market == "TWSE" else "https://www.tpex.org.tw/") and
+                bool(re.fullmatch(r"[0-9a-f]{64}", str(item["receipt_sha256"]))),
+                "V2_CALENDAR_IDENTITY_MISSING")
+        require(parse_utc(item["published_at_utc"]) <= parse_utc(item["observed_at_utc"]) <= cutoff,
+                "V2_LATE_CALENDAR_REVISION")
+        require(item["event_coverage_complete"] is True and isinstance(item["events"], list),
+                "V2_CALENDAR_EVENT_COVERAGE_UNKNOWN")
+        status = item["annual_status"]
+        require(status in ("OPEN", "CLOSED", "UNKNOWN", "SETTLEMENT_ONLY"),
+                "V2_CALENDAR_STATUS_INVALID")
+        prior = None; prior_published = parse_utc(item["published_at_utc"]); ids = set()
+        for event in item["events"]:
+            require(isinstance(event, Mapping) and set(event) == {
+                "event_id", "kind", "status", "effective_date", "published_at_utc",
+                "observed_at_utc", "supersedes", "receipt_sha256"},
+                "V2_CALENDAR_EVENT_SCHEMA")
+            require(isinstance(event["event_id"], str) and event["event_id"] and
+                    event["event_id"] not in ids and event["kind"] in ("AMENDMENT", "EMERGENCY")
+                    and bool(re.fullmatch(r"[0-9a-f]{64}", str(event["receipt_sha256"]))),
+                    "V2_CALENDAR_EVENT_CONFLICT")
+            ids.add(event["event_id"])
+            require(parse_date(event["effective_date"]) == day and
+                    parse_utc(event["published_at_utc"]) <= parse_utc(event["observed_at_utc"]) <= cutoff,
+                    "V2_LATE_CALENDAR_REVISION")
+            require(parse_utc(event["published_at_utc"]) >= prior_published,
+                    "V2_CALENDAR_VERSION_CONFLICT")
+            require(event["supersedes"] == prior and event["status"] in ("OPEN", "CLOSED", "UNKNOWN"),
+                    "V2_CALENDAR_VERSION_CONFLICT")
+            prior = event["event_id"]; prior_published = parse_utc(event["published_at_utc"])
+            status = event["status"]
+        require(status == "OPEN", "V2_TRADING_DAY_CLOSED" if status in ("CLOSED", "SETTLEMENT_ONLY")
+                else "V2_CALENDAR_UNKNOWN")
+    return {"calendar_model": "PASS_OFFLINE_FIXTURE", "official_calendar_authority": "UNVERIFIED",
+            "production_permit": "NOT_ISSUED", "production_credit": 0}
+
+
+def assess_product_freshness_fixture(*, roles: Mapping[str, Any], as_of_utc: str,
+                                     previous_state_id: str | None) -> dict[str, Any]:
+    """B4 explicit seven authorities; never infer publication or predecessor."""
+    expected = {"trading_date", "source_date", "publication_at_utc", "effective_date",
+                "request_started_at_utc", "response_completed_at_utc", "retrieved_at_utc",
+                "as_of_utc", "correction_sequence", "correction_supersedes"}
+    require(isinstance(roles, Mapping) and set(roles) == expected, "V2_FRESHNESS_ROLES_INCOMPLETE")
+    parse_date(roles["trading_date"]);parse_date(roles["source_date"])
+    require(parse_date(roles["source_date"]) <= parse_date(roles["trading_date"]),
+            "V2_SOURCE_DATE_FUTURE")
+    require(roles["effective_date"] is not None, "V2_EFFECTIVE_AUTHORITY_UNKNOWN")
+    parse_date(roles["effective_date"])
+    require(parse_date(roles["effective_date"]) <= parse_date(roles["trading_date"]),
+            "V2_EFFECTIVE_DATE_FUTURE")
+    require(roles["publication_at_utc"] is not None, "V2_PUBLICATION_AUTHORITY_UNKNOWN")
+    publication = parse_utc(roles["publication_at_utc"])
+    start = parse_utc(roles["request_started_at_utc"])
+    end = parse_utc(roles["response_completed_at_utc"])
+    retrieval = parse_utc(roles["retrieved_at_utc"])
+    cutoff = parse_utc(as_of_utc)
+    require(roles["as_of_utc"] == as_of_utc and publication <= start <= end == retrieval <= cutoff,
+            "V2_FRESHNESS_TIME_ORDER")
+    require(type(roles["correction_sequence"]) is int and roles["correction_sequence"] >= 0,
+            "V2_CORRECTION_SEQUENCE_UNKNOWN")
+    require((roles["correction_sequence"] == 0 and roles["correction_supersedes"] is None)
+            or (roles["correction_sequence"] > 0 and isinstance(roles["correction_supersedes"], str)
+                and bool(roles["correction_supersedes"])), "V2_CORRECTION_CHAIN_UNVERIFIED")
+    require(isinstance(previous_state_id, str) and bool(previous_state_id),
+            "V2_PREVIOUS_STATE_UNVERIFIED")
+    return {"time_structure": "PASS_OFFLINE_FIXTURE", "source_freshness_authority": "UNVERIFIED",
+            "previous_state_authority": "UNVERIFIED", "production_permit": "NOT_ISSUED",
+            "production_credit": 0}

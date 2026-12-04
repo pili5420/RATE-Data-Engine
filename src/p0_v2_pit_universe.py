@@ -226,3 +226,86 @@ def assess_d0_initialization_fixture(*, d0_date: str, observed_at_utc: str,
     return {**snapshot, "d0_status": "OBSERVED_ONLY_OFFLINE",
             "retrospective_eligibility": "BLOCKED_PIT_HISTORY_GAP",
             "state_initialization": "NOT_AUTHORIZED"}
+
+
+def assess_security_baseline_and_events_fixture(*, d0_date: str, as_of_utc: str,
+                                                baseline: Mapping[str, Any],
+                                                events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """B3 two-market security baseline and corrected events, never official PIT PASS."""
+    day = parse_date(d0_date); cutoff = parse_utc(as_of_utc)
+    require(isinstance(baseline, Mapping) and set(baseline) == {
+        "d0_date", "markets", "security_level_complete", "source_receipt_sha256",
+        "custody_ref", "observed_at_utc"}, "PIT_BASELINE_SCHEMA")
+    require(baseline["d0_date"] == day.isoformat() and
+            baseline["security_level_complete"] is True and
+            bool(DIGEST.fullmatch(str(baseline["source_receipt_sha256"]))) and
+            isinstance(baseline["custody_ref"], str) and bool(baseline["custody_ref"]) and
+            parse_utc(baseline["observed_at_utc"]) <= cutoff and
+            parse_utc(baseline["observed_at_utc"]).astimezone(
+                timezone(timedelta(hours=8))).date() == day and
+            isinstance(baseline["markets"], Mapping) and set(baseline["markets"]) == set(MARKETS),
+            "PIT_INITIAL_UNIVERSE_UNVERIFIED")
+    active = {}; identity = {}
+    for market in MARKETS:
+        securities = baseline["markets"][market]
+        require(isinstance(securities, list) and bool(securities), "PIT_INITIAL_UNIVERSE_UNVERIFIED")
+        for row in securities:
+            require(isinstance(row, Mapping) and set(row) == {
+                "isin", "symbol", "cfi_code", "listing_effective_date", "receipt_sha256"},
+                "PIT_BASELINE_SECURITY_SCHEMA")
+            require(_is_common_share_cfi(row["cfi_code"]) and
+                    isinstance(row["isin"], str) and bool(row["isin"]) and
+                    isinstance(row["symbol"], str) and bool(row["symbol"]) and
+                    parse_date(row["listing_effective_date"]) <= day and
+                    bool(DIGEST.fullmatch(str(row["receipt_sha256"]))),
+                    "PIT_INITIAL_UNIVERSE_UNVERIFIED")
+            require(row["isin"] not in identity and row["symbol"] not in active,
+                    "PIT_CROSS_MARKET_DUPLICATE")
+            identity[row["isin"]] = row["symbol"]
+            active[row["symbol"]] = (market, row["isin"])
+    require(isinstance(events, (list, tuple)), "PIT_EVENT_SCHEMA")
+    previous = {}; seen = set(); transfers = {}
+    for event in events:
+        require(isinstance(event, Mapping) and set(event) == {
+            "event_id", "isin", "symbol", "from_market", "to_market", "event_type",
+            "effective_date", "published_at_utc", "observed_at_utc", "correction_sequence",
+            "supersedes", "receipt_sha256", "custody_ref", "new_cfi_code"}, "PIT_EVENT_SCHEMA")
+        eid, isin = event["event_id"], event["isin"]
+        require(isinstance(eid, str) and eid and eid not in seen and
+                isin in identity and event["symbol"] == identity[isin] and
+                event["from_market"] in MARKETS and
+                event["event_type"] in ("SUSPENDED", "RESUMED", "TRANSFERRED", "TERMINATED", "CFI_CHANGED")
+                and bool(DIGEST.fullmatch(str(event["receipt_sha256"]))) and
+                isinstance(event["custody_ref"], str) and bool(event["custody_ref"]),
+                "PIT_EVENT_IDENTITY_OR_CUSTODY")
+        seen.add(eid)
+        require(day <= parse_date(event["effective_date"]) <= cutoff.astimezone(timezone(timedelta(hours=8))).date() and
+                parse_utc(event["published_at_utc"]) <= parse_utc(event["observed_at_utc"]) <= cutoff,
+                "PIT_LATE_OR_FUTURE_EVENT")
+        require(type(event["correction_sequence"]) is int and event["correction_sequence"] >= 0,
+                "PIT_CORRECTION_ORDER_UNKNOWN")
+        prior = previous.get(isin)
+        require(event["supersedes"] == (prior["event_id"] if prior else None) and
+                (prior is None or (event["correction_sequence"] >= prior["correction_sequence"]
+                 and parse_utc(event["published_at_utc"]) >= parse_utc(prior["published_at_utc"]))),
+                "PIT_EVENT_CHAIN_CONFLICT")
+        if event["event_type"] == "CFI_CHANGED":
+            require(_is_common_share_cfi(event["new_cfi_code"]), "PIT_CFI_CHANGE_UNQUALIFIED")
+        else:
+            require(event["new_cfi_code"] is None, "PIT_CFI_CHANGE_UNQUALIFIED")
+        require(active.get(event["symbol"]) == (event["from_market"], isin),
+                "PIT_TRANSFER_RECONCILIATION_FAILED")
+        if event["event_type"] == "TRANSFERRED":
+            require(event["to_market"] in MARKETS and event["to_market"] != event["from_market"],
+                    "PIT_TRANSFER_RECONCILIATION_FAILED")
+            active[event["symbol"]] = (event["to_market"], isin)
+            transfers[isin] = (event["from_market"],event["to_market"])
+        else:
+            require(event["to_market"] is None, "PIT_MARKET_CHANGE_WITHOUT_TRANSFER")
+            if event["event_type"] == "TERMINATED": del active[event["symbol"]]
+        previous[isin] = event
+    return {"baseline_structure": "PASS_OFFLINE_FIXTURE", "event_structure": "PASS_OFFLINE_FIXTURE",
+            "transfer_pairs_structural_only": len(transfers),
+            "security_source_authority": "UNVERIFIED", "custody_authority": "UNVERIFIED",
+            "pit_coverage_status": "BLOCKED_PIT_HISTORY_GAP", "production_permit": "NOT_ISSUED",
+            "production_credit": 0, "cer081_credit": 0}
