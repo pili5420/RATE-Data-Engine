@@ -276,7 +276,10 @@ def assess_market_calendar_evidence_fixture(*, trading_date: str, as_of_utc: str
 
 
 def assess_product_freshness_fixture(*, roles: Mapping[str, Any], as_of_utc: str,
-                                     previous_state_id: str | None) -> dict[str, Any]:
+                                     previous_state_id: str | None,
+                                     product_identity: str | None = None,
+                                     data_scope: str | None = None,
+                                     correction_chain: list[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """B4 explicit seven authorities; never infer publication or predecessor."""
     expected = {"trading_date", "source_date", "publication_at_utc", "effective_date",
                 "request_started_at_utc", "response_completed_at_utc", "retrieved_at_utc",
@@ -303,7 +306,72 @@ def assess_product_freshness_fixture(*, roles: Mapping[str, Any], as_of_utc: str
             or (roles["correction_sequence"] > 0 and isinstance(roles["correction_supersedes"], str)
                 and bool(roles["correction_supersedes"])), "V2_CORRECTION_CHAIN_UNVERIFIED")
     require(isinstance(previous_state_id, str) and bool(previous_state_id),
-            "V2_PREVIOUS_STATE_UNVERIFIED")
+            "V2_CORRECTION_CHAIN_UNVERIFIED" if roles["correction_sequence"] > 0
+            else "V2_PREVIOUS_STATE_UNVERIFIED")
+    if roles["correction_sequence"] > 0 or correction_chain is not None:
+        _validate_product_correction_chain(roles, cutoff, previous_state_id,
+                                           product_identity, data_scope, correction_chain)
     return {"time_structure": "PASS_OFFLINE_FIXTURE", "source_freshness_authority": "UNVERIFIED",
             "previous_state_authority": "UNVERIFIED", "production_permit": "NOT_ISSUED",
             "production_credit": 0}
+
+
+def _validate_product_correction_chain(roles, cutoff, previous_state_id,
+                                       product_identity, data_scope, chain):
+    """Verify a supplied visible prefix; never select or invent a missing version.
+
+    Digests bind synthetic receipt content, not official custody or source truth.
+    Existing sequence, supersession and as-of meanings are unchanged.
+    """
+    reason = "V2_CORRECTION_CHAIN_UNVERIFIED"
+    require(isinstance(product_identity, str) and bool(product_identity.strip())
+            and isinstance(data_scope, str) and bool(data_scope.strip())
+            and isinstance(chain, list) and bool(chain), reason)
+    prior = None
+    seen = set()
+    for receipt in chain:
+        require(isinstance(receipt, Mapping) and set(receipt) == {
+            "receipt_id", "receipt_sha256", "previous_digest", "product_identity",
+            "data_scope", "roles"}, reason)
+        rid = receipt["receipt_id"]
+        require(isinstance(rid, str) and bool(rid.strip()) and rid not in seen
+                and receipt["product_identity"] == product_identity
+                and receipt["data_scope"] == data_scope, reason)
+        seen.add(rid)
+        version = receipt["roles"]
+        require(isinstance(version, Mapping) and set(version) == set(roles), reason)
+        try:
+            # Reuse all seven-role boundaries without recursively checking a chain.
+            # A copy with sequence zero validates times only; originals remain bound
+            # by their receipt digest and the sequence/link checks below.
+            times = dict(version, correction_sequence=0, correction_supersedes=None)
+            assess_product_freshness_fixture(roles=times, as_of_utc=version["as_of_utc"],
+                                             previous_state_id=previous_state_id)
+            publication = parse_utc(version["publication_at_utc"])
+            retrieval = parse_utc(version["retrieved_at_utc"])
+            require(retrieval <= cutoff and parse_utc(version["as_of_utc"]) <= cutoff, reason)
+            payload = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True,
+                                               separators=(",", ":")).encode()).hexdigest()
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise V2Blocked(reason) from exc
+        require(receipt["receipt_sha256"] == digest, reason)
+        sequence = version["correction_sequence"]
+        require(type(sequence) is int and sequence >= 0, reason)
+        if prior is None:
+            require(sequence == 0 and version["correction_supersedes"] is None
+                    and receipt["previous_digest"] is None, reason)
+        else:
+            require(version["correction_supersedes"] == prior["receipt_id"]
+                    and receipt["previous_digest"] == prior["receipt_sha256"]
+                    and sequence > prior["roles"]["correction_sequence"]
+                    and version["trading_date"] == prior["roles"]["trading_date"]
+                    and publication >= parse_utc(prior["roles"]["publication_at_utc"])
+                    and parse_utc(version["request_started_at_utc"]) >=
+                        parse_utc(prior["roles"]["retrieved_at_utc"])
+                    and parse_utc(version["as_of_utc"]) >= parse_utc(prior["roles"]["as_of_utc"]),
+                    reason)
+        prior = receipt
+    require(dict(chain[-1]["roles"]) == dict(roles), reason)
+    if roles["correction_sequence"] > 0:
+        require(len(chain) >= 2 and previous_state_id == chain[-2]["receipt_id"], reason)

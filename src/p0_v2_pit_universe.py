@@ -245,14 +245,17 @@ def assess_security_baseline_and_events_fixture(*, d0_date: str, as_of_utc: str,
                 timezone(timedelta(hours=8))).date() == day and
             isinstance(baseline["markets"], Mapping) and set(baseline["markets"]) == set(MARKETS),
             "PIT_INITIAL_UNIVERSE_UNVERIFIED")
-    active = {}; identity = {}
+    active = {}; identity = {}; states = {}
     for market in MARKETS:
         securities = baseline["markets"][market]
         require(isinstance(securities, list) and bool(securities), "PIT_INITIAL_UNIVERSE_UNVERIFIED")
         for row in securities:
             require(isinstance(row, Mapping) and set(row) == {
-                "isin", "symbol", "cfi_code", "listing_effective_date", "receipt_sha256"},
+                "isin", "symbol", "cfi_code", "listing_effective_date", "receipt_sha256",
+                "lifecycle"},
                 "PIT_BASELINE_SECURITY_SCHEMA")
+            require(row["lifecycle"] in ("ACTIVE", "SUSPENDED", "TERMINATED"),
+                    "PIT_D0_STATE_UNVERIFIED")
             require(_is_common_share_cfi(row["cfi_code"]) and
                     isinstance(row["isin"], str) and bool(row["isin"]) and
                     isinstance(row["symbol"], str) and bool(row["symbol"]) and
@@ -263,6 +266,7 @@ def assess_security_baseline_and_events_fixture(*, d0_date: str, as_of_utc: str,
                     "PIT_CROSS_MARKET_DUPLICATE")
             identity[row["isin"]] = row["symbol"]
             active[row["symbol"]] = (market, row["isin"])
+            states[row["isin"]] = row["lifecycle"]
     require(isinstance(events, (list, tuple)), "PIT_EVENT_SCHEMA")
     previous = {}; seen = set(); transfers = {}
     for event in events:
@@ -289,12 +293,27 @@ def assess_security_baseline_and_events_fixture(*, d0_date: str, as_of_utc: str,
                 (prior is None or (event["correction_sequence"] >= prior["correction_sequence"]
                  and parse_utc(event["published_at_utc"]) >= parse_utc(prior["published_at_utc"]))),
                 "PIT_EVENT_CHAIN_CONFLICT")
+        require(parse_utc(event["published_at_utc"]) >= parse_utc(baseline["observed_at_utc"])
+                and (prior is None or (
+                    parse_date(event["effective_date"]) >= parse_date(prior["effective_date"])
+                    and parse_utc(event["observed_at_utc"]) >= parse_utc(prior["observed_at_utc"]))),
+                "PIT_EVENT_CHAIN_CONFLICT")
         if event["event_type"] == "CFI_CHANGED":
             require(_is_common_share_cfi(event["new_cfi_code"]), "PIT_CFI_CHANGE_UNQUALIFIED")
         else:
             require(event["new_cfi_code"] is None, "PIT_CFI_CHANGE_UNQUALIFIED")
         require(active.get(event["symbol"]) == (event["from_market"], isin),
                 "PIT_TRANSFER_RECONCILIATION_FAILED")
+        # TRANSFERRED changes market, not the underlying trading state.
+        # RESUMED is an event taking SUSPENDED to ACTIVE, not a D0 state.
+        transitions = {"ACTIVE": {"SUSPENDED": "SUSPENDED", "TERMINATED": "TERMINATED",
+                                   "TRANSFERRED": "ACTIVE", "CFI_CHANGED": "ACTIVE"},
+                       "SUSPENDED": {"RESUMED": "ACTIVE", "TERMINATED": "TERMINATED",
+                                      "TRANSFERRED": "SUSPENDED", "CFI_CHANGED": "SUSPENDED"},
+                       "TERMINATED": {}}
+        require(event["event_type"] in transitions[states[isin]],
+                "PIT_EVENT_TRANSITION_CONFLICT")
+        states[isin] = transitions[states[isin]][event["event_type"]]
         if event["event_type"] == "TRANSFERRED":
             require(event["to_market"] in MARKETS and event["to_market"] != event["from_market"],
                     "PIT_TRANSFER_RECONCILIATION_FAILED")
@@ -302,9 +321,9 @@ def assess_security_baseline_and_events_fixture(*, d0_date: str, as_of_utc: str,
             transfers[isin] = (event["from_market"],event["to_market"])
         else:
             require(event["to_market"] is None, "PIT_MARKET_CHANGE_WITHOUT_TRANSFER")
-            if event["event_type"] == "TERMINATED": del active[event["symbol"]]
         previous[isin] = event
     return {"baseline_structure": "PASS_OFFLINE_FIXTURE", "event_structure": "PASS_OFFLINE_FIXTURE",
+            "offline_lifecycle_states_only": dict(states),
             "transfer_pairs_structural_only": len(transfers),
             "security_source_authority": "UNVERIFIED", "custody_authority": "UNVERIFIED",
             "pit_coverage_status": "BLOCKED_PIT_HISTORY_GAP", "production_permit": "NOT_ISSUED",

@@ -186,7 +186,7 @@ class Batch1AR1CorrectiveTests(unittest.TestCase):
         return dict(d0_date="2026-11-23",security_level_complete=True,source_receipt_sha256=H,
             custody_ref="synthetic-custody",observed_at_utc="2026-11-23T00:00:00Z",
             markets={m:[dict(isin=i,symbol=s,cfi_code="ESVUFR",listing_effective_date="2020-01-01",
-                receipt_sha256=H)] for m,i,s in (("TWSE","TW0002330008","2330"),
+                receipt_sha256=H,lifecycle="ACTIVE")] for m,i,s in (("TWSE","TW0002330008","2330"),
                                               ("TPEX","TW0006488000","6488"))})
     def event(self):
         return dict(event_id="synthetic-transfer",isin="TW0002330008",symbol="2330",
@@ -584,6 +584,330 @@ class P0V2OfflineTests(unittest.TestCase):
         self.assertNotIn("OFFICIAL_VALID", serialized)
         self.assertNotIn("PIT_UNIVERSE_VERIFIED': 'PASS", serialized)
         self.assertEqual(r["CFI_FULL_COMBINATION_VALID"], "UNVERIFIED")
+
+
+class F01RecoveryTests(unittest.TestCase):
+    """Explicit synthetic D0 state and transition oracles; no source authority."""
+
+    def setUp(self):
+        self.fixture = Batch1AR1CorrectiveTests()
+        self.baseline = self.fixture.baseline()
+
+    def chain(self, *kinds):
+        events = []
+        market = "TWSE"
+        for i, kind in enumerate(kinds):
+            e = self.fixture.event()
+            target = ("TPEX" if market == "TWSE" else "TWSE") if kind == "TRANSFERRED" else None
+            e.update(event_id="synthetic-" + str(i), event_type=kind, from_market=market,
+                     to_market=target, supersedes=events[-1]["event_id"] if events else None)
+            events.append(e)
+            if target is not None:
+                market = target
+        return events
+
+    def run_fixture(self, events):
+        return self.fixture.pit(baseline=self.baseline, events=events)
+
+    def rejected(self, events, reason="PIT_EVENT_TRANSITION_CONFLICT"):
+        with self.assertRaisesRegex(V2Blocked, "^" + reason + "$"):
+            self.run_fixture(events)
+
+    def test_legal_suspend_resume(self):
+        result = self.run_fixture(self.chain("SUSPENDED", "RESUMED"))
+        self.assertEqual(result["offline_lifecycle_states_only"]["TW0002330008"], "ACTIVE")
+        self.assertEqual(result["pit_coverage_status"], "BLOCKED_PIT_HISTORY_GAP")
+        self.assertEqual(result["production_credit"], 0)
+
+    def test_first_resume_rejected(self):
+        self.rejected(self.chain("RESUMED"))
+
+    def test_repeated_suspend_rejected(self):
+        self.rejected(self.chain("SUSPENDED", "SUSPENDED"))
+
+    def test_repeated_resume_rejected(self):
+        self.rejected(self.chain("SUSPENDED", "RESUMED", "RESUMED"))
+
+    def test_terminal_state_rejects_every_event(self):
+        for kind in ("RESUMED", "SUSPENDED", "TRANSFERRED", "TERMINATED", "CFI_CHANGED"):
+            with self.subTest(kind=kind):
+                events = self.chain("TERMINATED", kind)
+                if kind == "CFI_CHANGED":
+                    events[-1]["new_cfi_code"] = "ESVUFR"
+                self.rejected(events)
+
+    def test_unknown_d0_rejected(self):
+        for state in (None, "UNKNOWN", "RESUMED", "TRANSFERRED", ""):
+            with self.subTest(state=state):
+                self.baseline["markets"]["TWSE"][0]["lifecycle"] = state
+                self.rejected([], "PIT_D0_STATE_UNVERIFIED")
+
+    def test_missing_d0_state_rejected(self):
+        del self.baseline["markets"]["TWSE"][0]["lifecycle"]
+        self.rejected([], "PIT_BASELINE_SECURITY_SCHEMA")
+
+    def test_d0_suspended_can_resume(self):
+        self.baseline["markets"]["TWSE"][0]["lifecycle"] = "SUSPENDED"
+        self.assertEqual(self.run_fixture(self.chain("RESUMED"))["offline_lifecycle_states_only"]
+                         ["TW0002330008"], "ACTIVE")
+
+    def test_d0_suspended_cannot_suspend(self):
+        self.baseline["markets"]["TWSE"][0]["lifecycle"] = "SUSPENDED"
+        self.rejected(self.chain("SUSPENDED"))
+
+    def test_d0_terminal_cannot_resume(self):
+        self.baseline["markets"]["TWSE"][0]["lifecycle"] = "TERMINATED"
+        self.rejected(self.chain("RESUMED"))
+
+    def test_transfer_preserves_suspension(self):
+        result = self.run_fixture(self.chain("SUSPENDED", "TRANSFERRED"))
+        self.assertEqual(result["offline_lifecycle_states_only"]["TW0002330008"], "SUSPENDED")
+        self.assertEqual(result["transfer_pairs_structural_only"], 1)
+
+    def test_resume_after_suspended_transfer(self):
+        result = self.run_fixture(self.chain("SUSPENDED", "TRANSFERRED", "RESUMED"))
+        self.assertEqual(result["offline_lifecycle_states_only"]["TW0002330008"], "ACTIVE")
+
+    def test_active_transfer_cannot_enable_resume(self):
+        self.rejected(self.chain("TRANSFERRED", "RESUMED"))
+
+    def test_transfer_back_preserves_state(self):
+        result = self.run_fixture(self.chain("TRANSFERRED", "TRANSFERRED", "SUSPENDED"))
+        self.assertEqual(result["offline_lifecycle_states_only"]["TW0002330008"], "SUSPENDED")
+
+    def test_illegal_transfer_markets(self):
+        for target in (None, "TWSE", "UNKNOWN"):
+            with self.subTest(target=target):
+                events = self.chain("TRANSFERRED"); events[0]["to_market"] = target
+                self.rejected(events, "PIT_TRANSFER_RECONCILIATION_FAILED")
+
+    def test_wrong_market_after_transfer(self):
+        events = self.chain("TRANSFERRED", "SUSPENDED"); events[1]["from_market"] = "TWSE"
+        self.rejected(events, "PIT_TRANSFER_RECONCILIATION_FAILED")
+
+    def test_event_replay(self):
+        events = self.chain("SUSPENDED"); events.append(dict(events[0]))
+        self.rejected(events, "PIT_EVENT_IDENTITY_OR_CUSTODY")
+
+    def test_missing_custody_and_digest(self):
+        for field in ("custody_ref", "receipt_sha256"):
+            with self.subTest(field=field):
+                events = self.chain("SUSPENDED"); events[0][field] = ""
+                self.rejected(events, "PIT_EVENT_IDENTITY_OR_CUSTODY")
+
+    def test_unknown_event(self):
+        self.rejected(self.chain("UNKNOWN"), "PIT_EVENT_IDENTITY_OR_CUSTODY")
+
+    def test_boundary_equal_cutoff_and_d0(self):
+        events = self.chain("SUSPENDED")
+        events[0].update(published_at_utc="2026-11-23T00:00:00Z",
+                         observed_at_utc="2026-11-23T01:00:00Z")
+        self.assertEqual(self.run_fixture(events)["event_structure"], "PASS_OFFLINE_FIXTURE")
+
+    def test_event_before_d0_observation(self):
+        events = self.chain("SUSPENDED"); events[0]["published_at_utc"] = "2026-11-22T23:59:59Z"
+        self.rejected(events, "PIT_EVENT_CHAIN_CONFLICT")
+
+    def test_observation_order_reversal(self):
+        events = self.chain("SUSPENDED", "RESUMED")
+        events[0]["observed_at_utc"] = "2026-11-23T00:12:00Z"
+        self.rejected(events, "PIT_EVENT_CHAIN_CONFLICT")
+
+    def test_cfi_change_preserves_suspension(self):
+        events = self.chain("SUSPENDED", "CFI_CHANGED")
+        events[-1]["new_cfi_code"] = "ESVUFR"
+        self.assertEqual(self.run_fixture(events)["offline_lifecycle_states_only"]
+                         ["TW0002330008"], "SUSPENDED")
+
+    def test_all_d0_transition_boundaries(self):
+        allowed = {"ACTIVE": {"SUSPENDED": "SUSPENDED", "TERMINATED": "TERMINATED",
+                               "TRANSFERRED": "ACTIVE", "CFI_CHANGED": "ACTIVE"},
+                   "SUSPENDED": {"RESUMED": "ACTIVE", "TERMINATED": "TERMINATED",
+                                  "TRANSFERRED": "SUSPENDED", "CFI_CHANGED": "SUSPENDED"},
+                   "TERMINATED": {}}
+        for state, transitions in allowed.items():
+            for kind in ("SUSPENDED", "RESUMED", "TERMINATED", "TRANSFERRED", "CFI_CHANGED"):
+                with self.subTest(state=state, kind=kind):
+                    self.baseline["markets"]["TWSE"][0]["lifecycle"] = state
+                    events = self.chain(kind)
+                    if kind == "CFI_CHANGED":
+                        events[0]["new_cfi_code"] = "ESVUFR"
+                    if kind in transitions:
+                        self.assertEqual(self.run_fixture(events)["offline_lifecycle_states_only"]
+                                         ["TW0002330008"], transitions[kind])
+                    else:
+                        self.rejected(events)
+
+    def test_one_second_after_cutoff(self):
+        events = self.chain("SUSPENDED"); events[0]["observed_at_utc"] = "2026-11-23T01:00:01Z"
+        self.rejected(events, "PIT_LATE_OR_FUTURE_EVENT")
+
+    def test_effective_order_reversal(self):
+        events = self.chain("SUSPENDED", "RESUMED")
+        events[0]["effective_date"] = "2026-11-24"
+        for e in events:
+            e.update(published_at_utc="2026-11-24T00:00:00Z", observed_at_utc="2026-11-24T00:01:00Z")
+        with self.assertRaisesRegex(V2Blocked, "^PIT_EVENT_CHAIN_CONFLICT$"):
+            assess_security_baseline_and_events_fixture(d0_date=T, as_of_utc="2026-11-24T01:00:00Z",
+                                                        baseline=self.baseline, events=events)
+
+
+class F03RecoveryTests(unittest.TestCase):
+    """Content-bound synthetic receipt prefix, not authenticated market history."""
+
+    def seal(self, receipt):
+        import hashlib
+        import json
+        content = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+        receipt["receipt_sha256"] = hashlib.sha256(json.dumps(
+            content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return receipt
+
+    def chain(self, count=3):
+        chain = []
+        for i in range(count):
+            roles = Batch1AR1CorrectiveTests().freshness()
+            roles.update(correction_sequence=i, correction_supersedes=chain[-1]["receipt_id"] if chain else None,
+                         publication_at_utc=f"2026-11-23T00:{i * 10:02d}:00Z",
+                         request_started_at_utc=f"2026-11-23T00:{i * 10 + 1:02d}:00Z",
+                         response_completed_at_utc=f"2026-11-23T00:{i * 10 + 2:02d}:00Z",
+                         retrieved_at_utc=f"2026-11-23T00:{i * 10 + 2:02d}:00Z",
+                         as_of_utc=f"2026-11-23T00:{i * 10 + 3:02d}:00Z")
+            chain.append(self.seal(dict(receipt_id=f"synthetic-receipt-{i}",
+                previous_digest=chain[-1]["receipt_sha256"] if chain else None,
+                product_identity="synthetic-TWSE-daily", data_scope="synthetic-2026-11-23",
+                roles=roles)))
+        return chain
+
+    def assess(self, chain, **overrides):
+        args = dict(roles=chain[-1]["roles"], as_of_utc=chain[-1]["roles"]["as_of_utc"],
+                    previous_state_id=chain[-2]["receipt_id"] if len(chain) > 1 else "synthetic-state",
+                    product_identity="synthetic-TWSE-daily", data_scope="synthetic-2026-11-23",
+                    correction_chain=chain)
+        args.update(overrides)
+        return assess_product_freshness_fixture(**args)
+
+    def rejected(self, chain, **overrides):
+        with self.assertRaisesRegex(V2Blocked, "^V2_CORRECTION_CHAIN_UNVERIFIED$"):
+            self.assess(chain, **overrides)
+
+    def test_legal_each_visible_prefix(self):
+        chain = self.chain()
+        for i in range(1, 4):
+            with self.subTest(length=i):
+                result = self.assess(chain[:i])
+                self.assertEqual(result["time_structure"], "PASS_OFFLINE_FIXTURE")
+                self.assertEqual(result["previous_state_authority"], "UNVERIFIED")
+                self.assertEqual(result["production_credit"], 0)
+
+    def test_missing_chain(self):
+        self.rejected(self.chain(), correction_chain=None)
+
+    def test_empty_chain(self):
+        self.rejected(self.chain(), correction_chain=[])
+
+    def test_missing_actual_predecessor(self):
+        chain = self.chain(); del chain[1]
+        self.rejected(chain)
+
+    def test_ghost_predecessor(self):
+        chain = self.chain(); chain[-1]["roles"]["correction_supersedes"] = "ghost"
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_wrong_previous_state_id(self):
+        self.rejected(self.chain(), previous_state_id="ghost")
+
+    def test_missing_previous_state_id(self):
+        self.rejected(self.chain(), previous_state_id=None)
+
+    def test_wrong_previous_digest(self):
+        chain = self.chain(); chain[-1]["previous_digest"] = H
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_tampered_receipt_digest(self):
+        chain = self.chain(); chain[0]["receipt_sha256"] = H
+        self.rejected(chain)
+
+    def test_content_mutation_without_reseal(self):
+        chain = self.chain(); chain[0]["roles"]["source_date"] = "2026-11-22"
+        self.rejected(chain)
+
+    def test_cross_product(self):
+        chain = self.chain(); chain[-1]["product_identity"] = "synthetic-TPEX-daily"
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_cross_scope(self):
+        chain = self.chain(); chain[-1]["data_scope"] = "synthetic-other-day"
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_missing_identity_or_scope(self):
+        for key in ("product_identity", "data_scope"):
+            with self.subTest(key=key):
+                self.rejected(self.chain(), **{key: None})
+
+    def test_duplicate_sequence(self):
+        chain = self.chain(); chain[-1]["roles"]["correction_sequence"] = 1
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_decreasing_sequence(self):
+        chain = self.chain(); chain[-1]["roles"]["correction_sequence"] = 0
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_replayed_receipt_id(self):
+        chain = self.chain(); chain[-1]["receipt_id"] = chain[0]["receipt_id"]
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_publication_order_reversal(self):
+        chain = self.chain(); chain[-1]["roles"]["publication_at_utc"] = "2026-11-23T00:00:00Z"
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_request_before_predecessor_retrieval(self):
+        chain = self.chain(); chain[-1]["roles"].update(
+            publication_at_utc="2026-11-23T00:10:00Z", request_started_at_utc="2026-11-23T00:11:00Z")
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_late_correction_rejected_at_historical_cutoff(self):
+        chain = self.chain()
+        with self.assertRaisesRegex(V2Blocked, "^V2_FRESHNESS_TIME_ORDER$"):
+            self.assess(chain, as_of_utc=chain[0]["roles"]["as_of_utc"])
+
+    def test_future_chain_cannot_contaminate_historical_prefix(self):
+        chain = self.chain()
+        self.rejected(chain, roles=chain[0]["roles"], as_of_utc=chain[0]["roles"]["as_of_utc"])
+        self.assertEqual(self.assess(chain[:1])["time_structure"], "PASS_OFFLINE_FIXTURE")
+
+    def test_conflicting_fork(self):
+        chain = self.chain(); chain[-1]["roles"]["correction_supersedes"] = chain[0]["receipt_id"]
+        chain[-1]["previous_digest"] = chain[0]["receipt_sha256"]
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_incomplete_root(self):
+        self.rejected(self.chain()[1:])
+
+    def test_missing_receipt_field(self):
+        chain = self.chain(); del chain[0]["previous_digest"]
+        self.rejected(chain)
+
+    def test_current_roles_must_match_tip(self):
+        chain = self.chain(); roles = dict(chain[-1]["roles"], source_date="2026-11-22")
+        self.rejected(chain, roles=roles)
+
+    def test_cross_trading_date(self):
+        chain = self.chain(); chain[-1]["roles"]["trading_date"] = "2026-11-24"
+        self.seal(chain[-1]); self.rejected(chain)
+
+    def test_boundary_retrieval_equals_as_of(self):
+        chain = self.chain(); chain[-1]["roles"]["as_of_utc"] = chain[-1]["roles"]["retrieved_at_utc"]
+        self.seal(chain[-1])
+        self.assertEqual(self.assess(chain)["time_structure"], "PASS_OFFLINE_FIXTURE")
+
+    def test_malformed_predecessor_time_is_unverified_chain(self):
+        chain = self.chain(); chain[0]["roles"]["publication_at_utc"] = None
+        self.seal(chain[0]); self.rejected(chain)
+
+    def test_reordered_chain_rejected(self):
+        chain = self.chain(); chain[0], chain[1] = chain[1], chain[0]
+        self.rejected(chain)
 
 
 if __name__ == "__main__":

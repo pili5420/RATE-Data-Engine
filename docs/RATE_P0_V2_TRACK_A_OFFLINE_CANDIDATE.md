@@ -122,3 +122,55 @@ intermediate negative-test run failed because the expected CFI reason code was
 the wrapper label instead of the existing attribute validator's code; its log
 is preserved and the test expectation was corrected. This did not change the
 underlying CFI rejection behavior.
+
+## F01/F03 isolated recovery candidate (2026-12-08)
+
+Permit: RATE_V11_PR226_F01_F03_RECOVERY_20261208_01. Starting snapshot:
+40c17131e261a01bccd0d4f1cbd9bd1e8facc77e, tree
+a44899c2383785ce44bdf6e4b8d9776c3fc2076e. No Git operations or commit creation.
+The candidate tree is computed offline from Git object bytes and is not a commit.
+
+F01 requires each B3 baseline security to carry an explicit `lifecycle` of
+ACTIVE, SUSPENDED or TERMINATED. Missing/unknown D0 fails closed. RESUMED and
+TRANSFERRED are events, not inferred D0 states. ACTIVE may suspend, terminate,
+transfer or change CFI. SUSPENDED may resume, terminate, transfer or change CFI.
+TERMINATED accepts no subsequent event. Transfer retains suspension and changes
+only the market; resumption produces ACTIVE. All receipt, custody, identity,
+supersession and CFI checks remain required. Publication cannot precede the D0
+observation, and effective/observation order cannot move backwards. Returned
+`offline_lifecycle_states_only` is synthetic state, never an official PIT universe.
+
+The original 90 test methods and their expectations are preserved. The B3
+positive baseline helper now explicitly declares ACTIVE rather than leaving its
+initial state unstated. New negative tests reject that missing state and unknown
+states; this additional fixture evidence is not a waiver of the D0 requirement.
+
+F03 correction calls must supply `product_identity`, `data_scope` and a
+`correction_chain` list containing the complete visible receipt prefix, including
+the current receipt. Each receipt has exactly `receipt_id`, `receipt_sha256`,
+`previous_digest`, `product_identity`, `data_scope` and `roles`. The SHA-256 binds
+UTF-8 JSON of all fields except `receipt_sha256`, with sorted keys and compact
+separators (Python json.dumps defaults otherwise). These are synthetic content
+bindings; they do not authenticate external custody or official source issuance.
+
+The root has correction sequence zero and no predecessor/digest. Every later
+receipt links to the actual preceding ID and digest, strictly increases the
+sequence, retains product/scope/trading date, and cannot reverse publication,
+retrieval/request or as-of order. The requested roles must equal the tip, and
+`previous_state_id` must identify its actual predecessor. Missing, tampered,
+forked, replayed or incomplete chains fail with V2_CORRECTION_CHAIN_UNVERIFIED.
+Existing input/time errors retain their reason codes. A non-correction legacy
+call without a chain remains an UNVERIFIED structural fixture, not verified State.
+
+Historical callers provide the prefix visible at their explicit as-of; this
+validator does not select versions or silently remove future evidence. Late
+corrections cannot validate an earlier request. Existing Logical Event ID,
+Version ID, Correction Sequence, Previous Version Reference and visible-version
+contracts are not redefined; F02's original disposition is unchanged. The seven
+date/time roles and Date Stock Updated observation-only boundary remain intact.
+
+Before-fix reproduction, the single formal regression log, complete inventories,
+diff, file manifests and offline tree identity are delivered outside source in
+the permit-specific evidence package. No official source, network, Production,
+CER-081, G05/G06/G07 or final Batch1A acceptance is implied. Formal commit/PR/CI
+binding and independent Work A review remain separately authorized work.
